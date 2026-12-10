@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/utils/supabase/server';
 import { getMyApplicationDetails } from '@/utils/trade/get-my-application-details';
 import { logoutAction } from './actions';
+import { getAccountTypeLabel } from '@/utils/trade/account-type-label';
 
 export default async function TradeDashboardPage() {
   const supabase = await createClient();
@@ -59,7 +60,7 @@ export default async function TradeDashboardPage() {
             )}
             <div className="flex">
               <dt className="text-sm font-medium text-gray-500 w-40">Account Type:</dt>
-              <dd className="text-sm text-gray-900 capitalize">{profile.account_type}</dd>
+              <dd className="text-sm text-gray-900">{getAccountTypeLabel(profile.account_type)}</dd>
             </div>
             {applicationDetails?.business_or_clinic_name && (
               <div className="flex">

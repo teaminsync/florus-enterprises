@@ -4,6 +4,7 @@ import { requireRole } from '@/utils/auth/require-role';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { ApproveButton } from './ApproveButton';
 import { RejectButton } from './RejectButton';
+import { getAccountTypeLabel } from '@/utils/trade/account-type-label';
 
 type Params = Promise<{ id: string }>;
 
@@ -78,7 +79,7 @@ export default async function ApplicationDetailPage(props: { params: Params }) {
 
               <div>
                 <dt className="text-sm font-medium text-gray-500 mb-1">Applicant Type</dt>
-                <dd className="text-base text-gray-900 capitalize">{application.applicant_type}</dd>
+                <dd className="text-base text-gray-900">{getAccountTypeLabel(application.applicant_type)}</dd>
               </div>
 
               <div>

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { requireRole } from '@/utils/auth/require-role';
 import { createAdminClient } from '@/utils/supabase/admin';
+import { getAccountTypeLabel } from '@/utils/trade/account-type-label';
 
 export default async function AdminApplicationsPage() {
   // Require admin role
@@ -83,8 +84,8 @@ export default async function AdminApplicationsPage() {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm text-gray-900 capitalize">
-                        {app.applicant_type}
+                      <div className="text-sm text-gray-900">
+                        {getAccountTypeLabel(app.applicant_type)}
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">

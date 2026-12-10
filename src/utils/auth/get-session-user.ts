@@ -31,7 +31,7 @@ export async function getSessionUser() {
     id: user.id,
     email: user.email,
     role: profile.role as 'admin' | 'trade',
-    accountType: profile.account_type as 'doctor' | 'pharmacy' | 'retailer' | 'hospital' | null,
+    accountType: profile.account_type as 'doctor' | 'pharmacy' | 'retailer' | 'hospital' | 'wholesaler' | null,
     fullName: profile.full_name,
     passwordSet: profile.password_set,
   };

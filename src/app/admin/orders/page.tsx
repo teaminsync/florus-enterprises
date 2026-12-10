@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { requireRole } from '@/utils/auth/require-role';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { getStatusLabel, getStatusColor } from '@/utils/orders/transitions';
+import { getAccountTypeLabel } from '@/utils/trade/account-type-label';
 
 type SearchParams = Promise<{ status?: string }>;
 
@@ -195,8 +196,8 @@ export default async function AdminOrdersPage(props: { searchParams: SearchParam
                       <td className="px-6 py-4">
                         <div className="text-sm text-gray-900">{profile?.full_name}</div>
                         <div className="text-sm text-gray-500">{order.userEmail}</div>
-                        <div className="text-xs text-gray-400 capitalize">
-                          {profile?.account_type}
+                        <div className="text-xs text-gray-400">
+                          {getAccountTypeLabel(profile?.account_type)}
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">

@@ -4,6 +4,7 @@ import { requireRole } from '@/utils/auth/require-role';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { getStatusLabel, getStatusColor, ADMIN_ACTIONABLE_STATUSES } from '@/utils/orders/transitions';
 import { OrderActions } from './OrderActions';
+import { getAccountTypeLabel } from '@/utils/trade/account-type-label';
 
 type Params = Promise<{ id: string }>;
 
@@ -153,8 +154,8 @@ export default async function AdminOrderDetailPage(props: { params: Params }) {
                 </div>
                 <div>
                   <span className="text-sm text-gray-500">Account Type:</span>{' '}
-                  <span className="text-sm font-medium text-gray-900 capitalize">
-                    {profile.account_type}
+                  <span className="text-sm font-medium text-gray-900">
+                    {getAccountTypeLabel(profile.account_type)}
                   </span>
                 </div>
               </div>

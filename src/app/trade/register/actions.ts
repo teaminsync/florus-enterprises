@@ -4,6 +4,7 @@ import { createAdminClient } from '@/utils/supabase/admin';
 import { sendEmail } from '@/utils/email/send';
 import { tradeApplicationSubmittedApplicantEmail, tradeApplicationSubmittedAdminEmail } from '@/utils/email/templates';
 import { ADMIN_EMAILS } from '@/utils/email/admin-recipients';
+import { normalizeGstNumber, normalizeLicenceNumber } from '@/utils/trade/normalize-registration';
 
 export async function submitTradeApplication(formData: FormData) {
   // Server-side validation
@@ -22,9 +23,13 @@ export async function submitTradeApplication(formData: FormData) {
   // Optional fields based on type
   const businessOrClinicName = formData.get('business_or_clinic_name') as string | null;
   const registrationNumber = formData.get('registration_number') as string | null;
-  const licenceNumber = formData.get('licence_number') as string | null;
-  const gstNumber = formData.get('gst_number') as string | null;
+  const rawLicenceNumber = formData.get('licence_number') as string | null;
+  const rawGstNumber = formData.get('gst_number') as string | null;
   const authorizedSignatory = formData.get('authorized_signatory') as string | null;
+  
+  // Normalize GST and licence numbers
+  const licenceNumber = normalizeLicenceNumber(rawLicenceNumber);
+  const gstNumber = normalizeGstNumber(rawGstNumber);
 
   // Validate required fields
   if (!applicantType || !fullName || !phone || !email || !address || !city || !state || !pincode) {
@@ -35,7 +40,7 @@ export async function submitTradeApplication(formData: FormData) {
   }
 
   // Validate applicant type
-  if (!['doctor', 'pharmacy', 'retailer', 'hospital'].includes(applicantType)) {
+  if (!['doctor', 'pharmacy', 'retailer', 'hospital', 'wholesaler'].includes(applicantType)) {
     return {
       success: false,
       error: 'Invalid applicant type',
@@ -50,7 +55,7 @@ export async function submitTradeApplication(formData: FormData) {
         error: 'Medical Registration Number and Hospital/Clinic Name are required for doctors',
       };
     }
-  } else if (applicantType === 'pharmacy' || applicantType === 'retailer') {
+  } else if (applicantType === 'pharmacy' || applicantType === 'retailer' || applicantType === 'wholesaler') {
     if (!businessOrClinicName || !licenceNumber || !gstNumber) {
       return {
         success: false,

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { submitTradeApplication } from './actions';
 
-type ApplicantType = 'doctor' | 'pharmacy' | 'retailer' | 'hospital';
+type ApplicantType = 'doctor' | 'pharmacy' | 'retailer' | 'hospital' | 'wholesaler';
 
 export default function TradeRegisterPage() {
   const router = useRouter();
@@ -59,6 +59,7 @@ export default function TradeRegisterPage() {
               <option value="doctor">Doctor</option>
               <option value="pharmacy">Pharmacy</option>
               <option value="retailer">Retailer</option>
+              <option value="wholesaler">Wholesaler/Distributor</option>
               <option value="hospital">Hospital</option>
             </select>
           </div>
@@ -107,7 +108,7 @@ export default function TradeRegisterPage() {
             </>
           )}
 
-          {(applicantType === 'pharmacy' || applicantType === 'retailer') && (
+          {(applicantType === 'pharmacy' || applicantType === 'retailer' || applicantType === 'wholesaler') && (
             <>
               <div>
                 <label htmlFor="business_or_clinic_name" className="block text-sm font-medium text-gray-900 mb-2">
