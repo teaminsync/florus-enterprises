@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { requireRole } from '@/utils/auth/require-role';
 import { createClient } from '@/utils/supabase/server';
+import { createAdminClient } from '@/utils/supabase/admin';
 import { ResubmitForm } from './ResubmitForm';
 
 type Params = Promise<{ id: string }>;
@@ -86,10 +87,11 @@ export default async function OrderDetailPage(props: { params: Params }) {
     .eq('order_id', order.id)
     .order('changed_at', { ascending: false });
 
-  // Generate signed URL for PO download
+  // Generate signed URL for PO download (use admin client to bypass RLS)
   let poDownloadUrl: string | null = null;
   if (order.po_storage_path) {
-    const { data: signedUrlData } = await supabase.storage
+    const adminClient = createAdminClient();
+    const { data: signedUrlData } = await adminClient.storage
       .from('po-uploads')
       .createSignedUrl(order.po_storage_path, 3600); // 1 hour expiry
 

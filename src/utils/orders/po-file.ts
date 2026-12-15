@@ -92,6 +92,64 @@ export async function validatePoFile(
 }
 
 /**
+ * Get PoFileKind from file extension
+ * 
+ * @param ext - File extension (without dot)
+ * @returns PoFileKind or null if unsupported
+ */
+export function poKindFromExtension(ext: string): PoFileKind | null {
+  switch (ext) {
+    case 'pdf':
+      return { contentType: 'application/pdf', extension: 'pdf' };
+    case 'jpg':
+      return { contentType: 'image/jpeg', extension: 'jpg' };
+    case 'png':
+      return { contentType: 'image/png', extension: 'png' };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Validate a PO storage path is well-formed and belongs to the user
+ * 
+ * @param userId - Expected user ID
+ * @param path - Storage path to validate
+ * @returns Validation result with extension or failure
+ */
+export function isValidPoStoragePath(
+  userId: string,
+  path: string
+): { ok: true; extension: 'pdf' | 'jpg' | 'png' } | { ok: false } {
+  if (typeof path !== 'string') {
+    return { ok: false };
+  }
+
+  const prefix = `${userId}/`;
+  if (!path.startsWith(prefix)) {
+    return { ok: false };
+  }
+
+  const remainder = path.substring(prefix.length);
+
+  // Must NOT contain any further '/'
+  if (remainder.includes('/')) {
+    return { ok: false };
+  }
+
+  // Must match: timestamp(10-16 digits)-filename(1-60 chars).(pdf|jpg|png)
+  const pattern = /^(\d{10,16})-([A-Za-z0-9._-]{1,60})\.(pdf|jpg|png)$/;
+  const match = remainder.match(pattern);
+
+  if (!match) {
+    return { ok: false };
+  }
+
+  const extension = match[3] as 'pdf' | 'jpg' | 'png';
+  return { ok: true, extension };
+}
+
+/**
  * Build sanitized storage path for PO file
  * 
  * Prevents directory traversal and sanitizes filename:

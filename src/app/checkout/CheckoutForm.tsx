@@ -2,7 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { submitOrderAction, createRazorpayOrderAction } from './actions';
+import { submitOrderAction, createRazorpayOrderAction, createPoUploadAction, verifyPoUploadAction } from './actions';
+import { createClient } from '@/utils/supabase/client';
 
 interface CheckoutFormProps {
   userId: string;
@@ -21,6 +22,7 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'online' | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [uploadedPo, setUploadedPo] = useState<{ file: File; path: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,6 +45,7 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     setError(null);
+    setUploadedPo(null); // Reset uploaded PO when file changes
 
     if (!file) {
       setSelectedFile(null);
@@ -63,6 +66,66 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
     setSelectedFile(file);
   }
 
+  async function uploadAndVerifyPo(file: File): Promise<string | null> {
+    // a) Validate the file
+    const { validatePoFile } = await import('@/utils/orders/po-file');
+    const v = await validatePoFile(file);
+
+    if (!v.ok) {
+      setError(v.error);
+      return null;
+    }
+
+    // b) Create signed upload URL
+    const ext = v.kind.extension;
+    const r = await createPoUploadAction({
+      fileName: file.name,
+      extension: ext,
+      size: file.size,
+    });
+
+    if (!r.success) {
+      const errorMsg = 'error' in r && typeof r.error === 'string' ? r.error : 'Failed to start upload';
+      setError(errorMsg);
+      return null;
+    }
+
+    // Type guard - ensure success response has required fields
+    if (!('path' in r) || !('token' in r) || !('contentType' in r)) {
+      setError('Invalid upload initialization response');
+      return null;
+    }
+
+    // Now TypeScript knows these exist
+    const path = r.path as string;
+    const token = r.token as string;
+    const contentType = r.contentType as string;
+
+    // c) Upload to signed URL
+    const supabase = createClient();
+    const uploadBody = new File([file], file.name, { type: contentType });
+    const { error: uploadError } = await supabase.storage
+      .from('po-uploads')
+      .uploadToSignedUrl(path, token, uploadBody, { contentType });
+
+    if (uploadError) {
+      console.error('Upload error:', uploadError);
+      setError('We could not upload your purchase order. Please check your connection and try again. You have not been charged.');
+      return null;
+    }
+
+    // d) Verify the uploaded file
+    const ver = await verifyPoUploadAction({ path });
+    if (!ver.success) {
+      const errorMsg = 'error' in ver && typeof ver.error === 'string' ? ver.error : 'Upload verification failed';
+      setError(errorMsg);
+      return null;
+    }
+
+    // e) Return the path
+    return path;
+  }
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
@@ -80,12 +143,27 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
     setIsSubmitting(true);
 
     try {
+      // Upload and verify the PO (reuse cached upload if same file)
+      let poPath: string | null;
+      
+      if (uploadedPo && uploadedPo.file === selectedFile) {
+        poPath = uploadedPo.path;
+      } else {
+        poPath = await uploadAndVerifyPo(selectedFile);
+        if (!poPath) {
+          setIsSubmitting(false);
+          return;
+        }
+        setUploadedPo({ file: selectedFile, path: poPath });
+      }
+
       if (paymentMethod === 'cod') {
         // COD flow - direct submission
         const formData = new FormData();
-        formData.append('poFile', selectedFile);
         formData.append('userId', userId);
         formData.append('paymentMethod', 'cod');
+        formData.append('poStoragePath', poPath);
+        formData.append('poOriginalFilename', selectedFile.name);
 
         const result = await submitOrderAction(formData);
 
@@ -96,7 +174,7 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
           setIsSubmitting(false);
         }
       } else {
-        // Online payment flow - create Razorpay order first
+        // Online payment flow - create Razorpay order
         const razorpayResult = await createRazorpayOrderAction();
 
         if (!razorpayResult.success) {
@@ -127,6 +205,10 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
           });
         }
 
+        // Store poPath and selectedFileName in closure
+        const finalPoPath = poPath;
+        const finalFileName = selectedFile.name;
+
         // Open Razorpay checkout modal
         const razorpay = new window.Razorpay({
           key: keyId,
@@ -138,12 +220,13 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
           handler: async function (response: any) {
             // Payment successful - submit order with payment details
             const formData = new FormData();
-            formData.append('poFile', selectedFile);
             formData.append('userId', userId);
             formData.append('paymentMethod', 'online');
             formData.append('razorpayOrderId', razorpayOrderId!);
             formData.append('razorpayPaymentId', response.razorpay_payment_id);
             formData.append('razorpaySignature', response.razorpay_signature);
+            formData.append('poStoragePath', finalPoPath);
+            formData.append('poOriginalFilename', finalFileName);
 
             const result = await submitOrderAction(formData);
 
@@ -289,9 +372,11 @@ export function CheckoutForm({ userId, onlinePaymentEnabled }: CheckoutFormProps
         className="w-full px-6 py-3 bg-[#009EE0] text-white font-semibold rounded-md hover:bg-[#0088c7] transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
       >
         {isSubmitting
-          ? paymentMethod === 'online'
-            ? 'Processing Payment...'
-            : 'Submitting Order...'
+          ? uploadedPo && uploadedPo.file === selectedFile
+            ? paymentMethod === 'online'
+              ? 'Processing Payment...'
+              : 'Submitting Order...'
+            : 'Uploading purchase order...'
           : paymentMethod === 'online'
           ? 'Proceed to Payment'
           : 'Submit Order'}

@@ -1,7 +1,6 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { createClient } from '@/utils/supabase/server';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { calculateTradePrice, calculateGstAmount } from '@/utils/pricing';
 import { requireTradeAccountReady } from '@/utils/auth/require-trade-account-ready';
@@ -9,16 +8,99 @@ import { sendEmail } from '@/utils/email/send';
 import { orderSubmittedCustomerEmail, orderSubmittedAdminEmail } from '@/utils/email/templates';
 import { ADMIN_EMAILS } from '@/utils/email/admin-recipients';
 import { isOnlinePaymentEnabled } from '@/utils/razorpay/is-online-payment-enabled';
+import { poKindFromExtension, buildPoStoragePath, PO_MAX_BYTES } from '@/utils/orders/po-file';
+import { verifyUploadedPo } from '@/utils/orders/verify-uploaded-po';
+
+/**
+ * Create a signed upload URL for the PO file
+ */
+export async function createPoUploadAction(input: {
+  fileName: string;
+  extension: string;
+  size: number;
+}) {
+  // Gate: requireTradeAccountReady FIRST
+  const authCheck = await requireTradeAccountReady();
+  if (!authCheck.success) {
+    return authCheck;
+  }
+
+  const { fileName, extension, size } = input;
+
+  // Validate inputs
+  if (typeof fileName !== 'string' || fileName.length < 1 || fileName.length > 255) {
+    return { success: false, error: 'Invalid file name' };
+  }
+
+  const kind = poKindFromExtension(extension);
+  if (!kind) {
+    return { success: false, error: 'Please upload a PDF, JPG, or PNG file.' };
+  }
+
+  if (!Number.isInteger(size) || size < 1 || size > PO_MAX_BYTES) {
+    return { success: false, error: 'File size must be less than 10MB' };
+  }
+
+  // Build storage path
+  const path = buildPoStoragePath(authCheck.userId, fileName, kind);
+
+  // Create signed upload URL (no upsert)
+  const adminClient = createAdminClient();
+  const { data, error } = await adminClient.storage
+    .from('po-uploads')
+    .createSignedUploadUrl(path);
+
+  if (error || !data) {
+    console.error('Failed to create signed upload URL:', {
+      userId: authCheck.userId,
+      error,
+    });
+    return {
+      success: false,
+      error: 'We could not start the upload. Please try again.',
+    };
+  }
+
+  return {
+    success: true,
+    path: data.path,
+    token: data.token,
+    contentType: kind.contentType,
+  };
+}
+
+/**
+ * Verify the uploaded PO file
+ */
+export async function verifyPoUploadAction(input: { path: string }) {
+  // Gate: requireTradeAccountReady FIRST
+  const authCheck = await requireTradeAccountReady();
+  if (!authCheck.success) {
+    return authCheck;
+  }
+
+  const result = await verifyUploadedPo({
+    userId: authCheck.userId,
+    path: input.path,
+  });
+
+  if (!result.success) {
+    return { success: false, error: result.error };
+  }
+
+  return { success: true };
+}
 
 export async function submitOrderAction(formData: FormData) {
   const userId = formData.get('userId') as string;
-  const poFile = formData.get('poFile') as File;
+  const poStoragePath = formData.get('poStoragePath') as string;
+  const poOriginalFilename = formData.get('poOriginalFilename') as string;
   const paymentMethod = (formData.get('paymentMethod') as string) || 'cod';
   const razorpayOrderId = formData.get('razorpayOrderId') as string | null;
   const razorpayPaymentId = formData.get('razorpayPaymentId') as string | null;
   const razorpaySignature = formData.get('razorpaySignature') as string | null;
 
-  if (!userId || !poFile) {
+  if (!userId || !poStoragePath || !poOriginalFilename) {
     return { success: false, error: 'Missing required data' };
   }
 
@@ -42,26 +124,24 @@ export async function submitOrderAction(formData: FormData) {
     return { success: false, error: 'Authentication error' };
   }
 
-  // Validate PO file
-  const { validatePoFile, buildPoStoragePath } = await import('@/utils/orders/po-file');
-  const validation = await validatePoFile(poFile);
-  
-  if (!validation.ok) {
+  // Verify the uploaded PO (authoritative check)
+  const poCheck = await verifyUploadedPo({ userId, path: poStoragePath });
+
+  if (!poCheck.success) {
     if (paymentMethod === 'online') {
-      console.error('PO validation failed after payment method selected', {
+      console.error('PO verification failed after payment method selected', {
         userId,
         paymentMethod,
-        error: validation.error,
+        path: poStoragePath,
+        error: poCheck.error,
       });
       return {
         success: false,
         error: 'We could not accept the purchase order file. If your payment was taken, please contact support and our team will review it.',
       };
     }
-    return { success: false, error: validation.error };
+    return { success: false, error: poCheck.error };
   }
-
-  const fileKind = validation.kind;
 
   // If online payment, verify signature BEFORE proceeding
   if (paymentMethod === 'online') {
@@ -96,7 +176,6 @@ export async function submitOrderAction(formData: FormData) {
     }
   }
 
-  const supabase = await createClient();
   const adminClient = createAdminClient();
 
   // Import the shared cart calculation helper
@@ -112,7 +191,7 @@ export async function submitOrderAction(formData: FormData) {
   const { totals, cartItems } = cartResult;
   const { subtotalExGst, gstAmount, totalInclGst, orderItems } = totals;
 
-  // If online payment, verify payment details with Razorpay BEFORE uploading PO
+  // If online payment, verify payment details with Razorpay BEFORE creating order
   if (paymentMethod === 'online') {
     const { verifyRazorpayPayment } = await import('@/utils/razorpay/verify-payment');
     
@@ -137,30 +216,25 @@ export async function submitOrderAction(formData: FormData) {
     }
   }
 
-  // 5. Upload PO file to storage
-  const storagePath = buildPoStoragePath(userId, poFile.name, fileKind);
-
-  const { error: uploadError } = await supabase.storage
-    .from('po-uploads')
-    .upload(storagePath, poFile, {
-      contentType: fileKind.contentType,
-      upsert: false,
-    });
-
-  if (uploadError) {
-    console.error('Failed to upload PO file:', uploadError);
-    return { success: false, error: 'Failed to upload purchase order file' };
+  // Clean the filename (remove control characters, limit length)
+  let cleanedFilename = poOriginalFilename.replace(/[\u0000-\u001f\u007f]/g, '');
+  cleanedFilename = cleanedFilename.slice(0, 200);
+  
+  // If empty after cleaning, use last path segment
+  if (cleanedFilename.length === 0) {
+    const segments = poStoragePath.split('/');
+    cleanedFilename = segments[segments.length - 1] || 'purchase-order';
   }
 
   let orderId: string | null = null;
 
   try {
-    // 6. Create order record
+    // Create order record
     const orderData: any = {
       user_id: userId,
       status: 'pending_verification',
-      po_storage_path: storagePath,
-      po_original_filename: poFile.name.slice(0, 200),
+      po_storage_path: poStoragePath,
+      po_original_filename: cleanedFilename,
       subtotal_ex_gst: subtotalExGst,
       gst_amount: gstAmount,
       total_incl_gst: totalInclGst,
@@ -186,7 +260,7 @@ export async function submitOrderAction(formData: FormData) {
       // Check for unique constraint violation (duplicate payment ID)
       if (orderError?.code === '23505') {
         // Delete the uploaded PO file since order creation failed
-        await supabase.storage.from('po-uploads').remove([storagePath]);
+        await adminClient.storage.from('po-uploads').remove([poStoragePath]);
         
         return {
           success: false,
@@ -195,13 +269,15 @@ export async function submitOrderAction(formData: FormData) {
       }
       
       // Best-effort cleanup for other errors
-      const { error: removeError } = await supabase.storage.from('po-uploads').remove([storagePath]);
+      const { error: removeError } = await adminClient.storage
+        .from('po-uploads')
+        .remove([poStoragePath]);
       if (removeError) {
         console.error('Failed to clean up PO file after order insert failure:', removeError);
       }
       
       // Orphaned file - log for manual cleanup
-      console.error(`Orphaned PO file at: ${storagePath}`);
+      console.error(`Orphaned PO file at: ${poStoragePath}`);
       return {
         success: false,
         error: 'Failed to create order. The uploaded file may need manual cleanup.',
@@ -210,7 +286,7 @@ export async function submitOrderAction(formData: FormData) {
 
     orderId = order.id;
 
-    // 7. Create order items
+    // Create order items
     const orderItemsWithOrderId = orderItems.map((item) => ({
       order_id: orderId,
       ...item,
@@ -228,7 +304,7 @@ export async function submitOrderAction(formData: FormData) {
       };
     }
 
-    // 8. Create initial status history entry
+    // Create initial status history entry
     const { error: historyError } = await adminClient
       .from('order_status_history')
       .insert({
@@ -243,7 +319,7 @@ export async function submitOrderAction(formData: FormData) {
       // Non-fatal - order still created successfully
     }
 
-    // 9. Clear the user's cart
+    // Clear the user's cart
     const { error: clearCartError } = await adminClient
       .from('cart_items')
       .delete()
@@ -254,7 +330,7 @@ export async function submitOrderAction(formData: FormData) {
       // Non-fatal - order created successfully, cart just not cleared
     }
 
-    // 10. Send confirmation emails
+    // Send confirmation emails
     // Fetch user info for emails
     const { data: userAuth } = await adminClient.auth.admin.getUserById(userId);
     const { data: userProfile } = await adminClient
@@ -366,3 +442,4 @@ export async function createRazorpayOrderAction() {
     };
   }
 }
+
